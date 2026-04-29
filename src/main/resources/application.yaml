@@ -1,0 +1,42 @@
+spring:
+  application:
+    name: zz
+  profiles:
+    active: dev
+
+jwt:
+  secret: 2EA7B3155ECA447C9AEC68D69A49739D
+  expire-seconds: 7200
+security:
+  captcha:
+    enabled: true
+    expire-seconds: 300
+    max-fail-count: 5
+  sms:
+    cooldown-seconds: 60
+    daily-limit-per-phone: 10
+    daily-limit-per-device: 20
+    ip-minute-limit: 20
+    code-expire-seconds: 300
+    code-max-fail-count: 5
+  login:
+    fail-lock-threshold: 5
+    lock-minutes: 15
+    ip-minute-limit: 30
+    device-minute-limit: 30
+  refresh:
+    ip-minute-limit: 60
+    device-minute-limit: 60
+    expire-seconds: 604800
+    rotation-enabled: true
+
+aliyun:
+  oss:
+    region: cn-shanghai
+    endpoint: https://oss-cn-shanghai.aliyuncs.com
+    bucket: vickllny-zz
+    role-arn:
+    role-session-name: zz-oss-session
+    duration-seconds: 900
+mybatis-plus:
+  type-handlers-package: com.vickllny.zz.app.domain.typehandlers

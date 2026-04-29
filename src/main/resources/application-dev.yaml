@@ -1,0 +1,10 @@
+spring:
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://10.211.55.3:53306/shop_license_assistant
+    username: root
+    password: password
+  data:
+    redis:
+      host: 10.211.55.3
+      port: 56379
