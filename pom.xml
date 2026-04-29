@@ -9,7 +9,7 @@
         <relativePath/> <!-- lookup parent from repository -->
     </parent>
     <groupId>com.vickllny</groupId>
-    <artifactId>zz</artifactId>
+    <artifactId>zz-f</artifactId>
     <version>0.0.1-SNAPSHOT</version>
     <name>zz</name>
     <description>zz</description>
