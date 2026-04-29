@@ -14,6 +14,23 @@ import org.springframework.stereotype.Service;
 public class LicenseServiceImpl extends ServiceImpl<LicenseMapper, License> implements ILicenseService {
 
     @Override
+    public License findByIdAndUserId(Long id, Long userId) {
+        return getOne(new LambdaQueryWrapper<License>()
+                .eq(License::getId, id)
+                .eq(License::getUserId, userId)
+                .last("limit 1"), false);
+    }
+
+    @Override
+    public License findByIdAndUserIdAndDeleted(Long id, Long userId) {
+        return getOne(new LambdaQueryWrapper<License>()
+                .eq(License::getId, id)
+                .eq(License::getUserId, userId)
+                .eq(License::getDeleted, YesNoStatus.NO)
+                .last("limit 1"), false);
+    }
+
+    @Override
     public long countByUserIdAndKeywordAndLicenseTypeId(Long userId, String keyword, Long licenseTypeId) {
         return count(buildLicenseQuery(userId, keyword, licenseTypeId));
     }

@@ -4,7 +4,6 @@ import com.fasterxml.jackson.annotation.JsonFormat;
 import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import java.time.LocalDate;
 import java.util.List;
@@ -17,8 +16,8 @@ public class CreateLicenseRequest {
     @Schema(description = "店铺 ID", example = "1001")
     private Long shopId;
 
-    @Schema(description = "OCR 任务 ID", example = "ocr_20260426_abc123")
-    private String ocrTaskId;
+    @ArraySchema(schema = @Schema(description = "OCR 任务 ID，支持多个", example = "ocr_20260426_abc123"))
+    private List<String> ocrTaskIds;
 
     @NotNull(message = "licenseTypeId不能为空")
     @Schema(description = "证照类型 ID", requiredMode = Schema.RequiredMode.REQUIRED, example = "1")
@@ -48,7 +47,6 @@ public class CreateLicenseRequest {
     @Schema(description = "备注", example = "门店主证照")
     private String remark;
 
-    @NotEmpty(message = "fileResourceIds不能为空")
     @ArraySchema(schema = @Schema(description = "已上传文件资源 ID", example = "3001"))
     private List<Long> fileResourceIds;
 

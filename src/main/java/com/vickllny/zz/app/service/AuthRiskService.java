@@ -1,7 +1,7 @@
 package com.vickllny.zz.app.service;
 
-import com.vickllny.zz.app.exception.BizException;
-import com.vickllny.zz.app.exception.ErrorCode;
+import com.vickllny.zz.exception.BizException;
+import com.vickllny.zz.exception.ErrorCode;
 import com.vickllny.zz.app.properties.SecurityProperties;
 import com.vickllny.zz.app.security.AuthRedisKeys;
 import com.vickllny.zz.app.security.ClientInfo;
@@ -9,6 +9,8 @@ import com.vickllny.zz.app.security.ClientInfoHolder;
 import com.vickllny.zz.app.security.RedisRateLimiter;
 import java.time.Duration;
 import java.time.LocalDateTime;
+
+import com.vickllny.zz.exception.TooManyRequestsException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -48,7 +50,7 @@ public class AuthRiskService {
         LocalDateTime now = LocalDateTime.now();
         if (authRedisService.hasKey(AuthRedisKeys.smsCooldown(phone))) {
             long retryAfter = authRedisService.getExpireSeconds(AuthRedisKeys.smsCooldown(phone)).orElse(60L);
-            throw new com.vickllny.zz.app.exception.TooManyRequestsException(retryAfter);
+            throw new TooManyRequestsException(retryAfter);
         }
 
         redisRateLimiter.check(AuthRedisKeys.smsDaily(phone, now), secondsUntilEndOfDay(now),

@@ -7,7 +7,6 @@ spring:
 jwt:
   secret: 2EA7B3155ECA447C9AEC68D69A49739D
   expire-seconds: 7200
-
 security:
   captcha:
     enabled: true
@@ -39,3 +38,5 @@ aliyun:
     role-arn:
     role-session-name: zz-oss-session
     duration-seconds: 900
+mybatis-plus:
+  type-handlers-package: com.vickllny.zz.app.domain.typehandlers

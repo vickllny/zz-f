@@ -61,6 +61,7 @@ CREATE TABLE `license` (
   `status` varchar(32) NOT NULL DEFAULT 'normal' COMMENT '状态：normal正常/expiring即将到期/expired已过期',
   `risk_level` varchar(32) NOT NULL DEFAULT 'low' COMMENT '风险等级：low/medium/high',
   `remark` varchar(1000) DEFAULT NULL COMMENT '备注',
+  `reminder_config` json DEFAULT NULL COMMENT '提醒天数配置快照',
   `confirmed` tinyint NOT NULL DEFAULT '0' COMMENT '是否已人工确认识别结果',
   `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -543,7 +544,7 @@ CREATE TABLE ocr_task (
   file_size BIGINT DEFAULT NULL COMMENT '文件大小',
   mime_type VARCHAR(128) DEFAULT NULL COMMENT '文件类型',
 
-  status VARCHAR(32) NOT NULL COMMENT '任务状态',
+  status INT NOT NULL COMMENT '任务状态，使用二进制位编码',
   from_cache TINYINT NOT NULL DEFAULT 0 COMMENT '是否命中缓存',
 
   ocr_provider VARCHAR(64) DEFAULT NULL COMMENT 'OCR服务商',

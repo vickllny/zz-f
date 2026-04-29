@@ -53,6 +53,11 @@ public class FileResourceServiceImpl extends ServiceImpl<FileResourceMapper, Fil
     }
 
     @Override
+    public List<FileResource> findByIdList(List<Long> idList) {
+        return listByIds(idList);
+    }
+
+    @Override
     public List<FileResource> findExpiredTempResourcesBefore(LocalDateTime deadline, int limit) {
         return list(new LambdaQueryWrapper<FileResource>()
                 .eq(FileResource::getStatus, "TEMP")

@@ -11,6 +11,7 @@ import com.vickllny.zz.app.domain.AiUsageRecord;
 import com.vickllny.zz.app.domain.OcrResultCache;
 import com.vickllny.zz.app.domain.OcrTask;
 import com.vickllny.zz.app.domain.enums.AppLicenseType;
+import com.vickllny.zz.app.domain.enums.OcrTaskStatus;
 import com.vickllny.zz.app.domain.enums.YesNoStatus;
 import com.vickllny.zz.app.dto.license.LicenseInfoDTO;
 import com.vickllny.zz.app.dto.license.LicenseParseResult;
@@ -58,10 +59,6 @@ import org.springframework.util.StringUtils;
 public class LicenseOcrWorker {
 
     private static final String STREAM_GROUP = "license-ocr-worker";
-    private static final String STATUS_QUEUED = "QUEUED";
-    private static final String STATUS_PROCESSING = "PROCESSING";
-    private static final String STATUS_SUCCESS = "SUCCESS";
-    private static final String STATUS_FAILED = "FAILED";
     private static final String USAGE_TYPE = "AI_RECOGNIZE";
     private static final DateTimeFormatter QUOTA_DAY = DateTimeFormatter.ofPattern("yyyyMMdd");
     private final String consumerName = "consumer-" + UUID.randomUUID();
@@ -119,7 +116,7 @@ public class LicenseOcrWorker {
         OcrTask task = ocrTaskMapper.selectOne(new LambdaQueryWrapper<OcrTask>()
                 .eq(OcrTask::getTaskId, taskId)
                 .last("limit 1"));
-        if (task == null || !STATUS_QUEUED.equals(task.getStatus())) {
+        if (task == null || task.getStatus() != OcrTaskStatus.QUEUED) {
             return;
         }
 
@@ -130,7 +127,7 @@ public class LicenseOcrWorker {
         }
 
         try {
-            task.setStatus(STATUS_PROCESSING);
+            task.setStatus(OcrTaskStatus.PROCESSING);
             task.setStartedAt(LocalDateTime.now());
             task.setUpdatedAt(LocalDateTime.now());
             ocrTaskMapper.updateById(task);
@@ -139,7 +136,7 @@ public class LicenseOcrWorker {
             LicenseInfoDTO parsed = parseLicenseInfo(result.text());
             BigDecimal confidence = calculateConfidence(parsed);
 
-            task.setStatus(STATUS_SUCCESS);
+            task.setStatus(OcrTaskStatus.SUCCESS);
             task.setOcrProvider("aliyun-ocr");
             task.setOcrRawText(result.text());
             task.setOcrRawResult(result.rawResult());
@@ -215,7 +212,7 @@ public class LicenseOcrWorker {
     }
 
     private void markSuccessFromCache(OcrTask task, OcrResultCache cache) {
-        task.setStatus(STATUS_SUCCESS);
+        task.setStatus(OcrTaskStatus.SUCCESS);
         task.setFromCache(YesNoStatus.YES);
         task.setOcrProvider(cache.getOcrProvider());
         task.setLlmProvider(cache.getLlmProvider());
@@ -283,13 +280,13 @@ public class LicenseOcrWorker {
         task.setFailReason(userFriendlyMessage(exception));
         task.setUpdatedAt(LocalDateTime.now());
         if (retryCount < maxRetryCount) {
-            task.setStatus(STATUS_QUEUED);
+            task.setStatus(OcrTaskStatus.QUEUED);
             task.setQueuedAt(LocalDateTime.now());
             ocrTaskMapper.updateById(task);
             requeue(task);
             return;
         }
-        task.setStatus(STATUS_FAILED);
+        task.setStatus(OcrTaskStatus.FAILED);
         task.setFinishedAt(LocalDateTime.now());
         ocrTaskMapper.updateById(task);
     }

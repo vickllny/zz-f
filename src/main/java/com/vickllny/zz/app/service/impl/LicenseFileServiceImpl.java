@@ -27,4 +27,21 @@ public class LicenseFileServiceImpl extends ServiceImpl<LicenseFileMapper, Licen
                 .eq(LicenseFile::getDeleted, deleted)
                 .orderByDesc(LicenseFile::getId));
     }
+
+    @Override
+    public List<LicenseFile> findByLicenseIdAndDeletedOrderByIdAsc(Long licenseId, YesNoStatus deleted) {
+        return list(new LambdaQueryWrapper<LicenseFile>()
+                .eq(LicenseFile::getLicenseId, licenseId)
+                .eq(LicenseFile::getDeleted, deleted)
+                .orderByAsc(LicenseFile::getId));
+    }
+
+    @Override
+    public void markDeletedByLicenseId(Long licenseId, YesNoStatus deleted) {
+        LicenseFile updating = new LicenseFile();
+        updating.setDeleted(deleted);
+        update(updating, new LambdaQueryWrapper<LicenseFile>()
+                .eq(LicenseFile::getLicenseId, licenseId)
+                .eq(LicenseFile::getDeleted, YesNoStatus.NO));
+    }
 }

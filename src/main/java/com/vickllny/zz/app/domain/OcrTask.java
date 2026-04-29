@@ -2,7 +2,9 @@ package com.vickllny.zz.app.domain;
 
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.vickllny.zz.app.domain.enums.OcrTaskStatus;
 import com.vickllny.zz.app.domain.enums.YesNoStatus;
+import com.vickllny.zz.app.domain.typehandlers.OcrTaskStatusTypeHandler;
 import com.vickllny.zz.app.domain.typehandlers.YesNoStatusTypeHandler;
 import com.vickllny.zz.domain.AbstractEntity;
 import java.math.BigDecimal;
@@ -25,7 +27,8 @@ public class OcrTask extends AbstractEntity {
     private String fileName;
     private Long fileSize;
     private String mimeType;
-    private String status;
+    @TableField(typeHandler = OcrTaskStatusTypeHandler.class)
+    private OcrTaskStatus status;
     @TableField(typeHandler = YesNoStatusTypeHandler.class)
     private YesNoStatus fromCache;
     private String ocrProvider;

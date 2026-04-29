@@ -2,8 +2,8 @@ package com.vickllny.zz.app.service;
 
 import com.vickllny.zz.app.domain.AppUser;
 import com.vickllny.zz.app.dto.auth.RefreshTokenResponse;
-import com.vickllny.zz.app.exception.BizException;
-import com.vickllny.zz.app.exception.ErrorCode;
+import com.vickllny.zz.exception.BizException;
+import com.vickllny.zz.exception.ErrorCode;
 import com.vickllny.zz.app.properties.SecurityProperties;
 import com.vickllny.zz.app.security.AuthRedisKeys;
 import com.vickllny.zz.app.security.ClientInfo;

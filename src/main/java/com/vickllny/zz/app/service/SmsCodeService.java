@@ -1,7 +1,7 @@
 package com.vickllny.zz.app.service;
 
-import com.vickllny.zz.app.exception.BizException;
-import com.vickllny.zz.app.exception.ErrorCode;
+import com.vickllny.zz.exception.BizException;
+import com.vickllny.zz.exception.ErrorCode;
 import com.vickllny.zz.app.properties.SecurityProperties;
 import com.vickllny.zz.app.security.AuthRedisKeys;
 import java.time.Duration;

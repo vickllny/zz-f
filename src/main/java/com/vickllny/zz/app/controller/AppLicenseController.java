@@ -9,11 +9,13 @@ import com.vickllny.zz.app.dto.license.CreateLicenseResponse;
 import com.vickllny.zz.app.dto.license.CreateOcrTaskRequest;
 import com.vickllny.zz.app.dto.license.FileUploadTokenRequest;
 import com.vickllny.zz.app.dto.license.FileUploadTokenResponse;
+import com.vickllny.zz.app.dto.license.LicenseDetailResponse;
 import com.vickllny.zz.app.dto.license.LicensePageItem;
 import com.vickllny.zz.app.dto.license.LicensePageQuery;
 import com.vickllny.zz.app.dto.license.NotifyOcrUploadedRequest;
 import com.vickllny.zz.app.dto.license.OcrQuotaResponse;
 import com.vickllny.zz.app.dto.license.OcrTaskResponse;
+import com.vickllny.zz.app.dto.license.UpdateLicenseRequest;
 import com.vickllny.zz.dto.KV;
 import com.vickllny.zz.dto.Result;
 import io.swagger.v3.oas.annotations.Operation;
@@ -26,6 +28,8 @@ import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -51,6 +55,14 @@ public class AppLicenseController {
     @GetMapping("/advance-reminder-days")
     public Result<List<KV<Integer, String>>> advanceReminderDays() {
         return Result.ok(appLicenseService.advanceReminderDays());
+    }
+
+    @Operation(summary = "查询证照详情", description = "根据证照 ID 查询证照基本信息和封面图地址")
+    @GetMapping("/{id}")
+    public Result<LicenseDetailResponse> detail(
+            @Parameter(description = "证照 ID", required = true)
+            @PathVariable Long id) {
+        return Result.ok(appLicenseService.getLicenseDetail(id));
     }
 
     @Operation(summary = "分页查询证照", description = "按当前登录用户分页查询证照，支持关键字和证照类型筛选")
@@ -113,5 +125,29 @@ public class AppLicenseController {
     @PostMapping
     public Result<CreateLicenseResponse> createLicense(@Valid @RequestBody CreateLicenseRequest request) {
         return Result.ok(appLicenseService.createLicense(request));
+    }
+
+    @Operation(summary = "更新证照", description = "根据证照 ID 更新一条证照记录，并支持绑定多个 OCR 任务")
+    @PutMapping
+    public Result<CreateLicenseResponse> updateLicense(@Valid @RequestBody UpdateLicenseRequest request) {
+        return Result.ok(appLicenseService.updateLicense(request));
+    }
+
+    @Operation(summary = "删除证照", description = "根据证照 ID 逻辑删除证照，并物理删除提醒规则和提醒任务")
+    @DeleteMapping("/{id}")
+    public Result<Void> deleteLicense(
+            @Parameter(description = "证照 ID", required = true)
+            @PathVariable Long id) {
+        appLicenseService.deleteLicense(id);
+        return Result.ok();
+    }
+
+    @Operation(summary = "恢复证照", description = "恢复已删除证照，并按原提醒配置重建提醒规则和提醒任务")
+    @PostMapping("/{id}/restore")
+    public Result<Void> restoreLicense(
+            @Parameter(description = "证照 ID", required = true)
+            @PathVariable Long id) {
+        appLicenseService.restoreLicense(id);
+        return Result.ok();
     }
 }

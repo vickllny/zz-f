@@ -21,6 +21,7 @@ import com.vickllny.zz.app.domain.enums.AppLicenseType;
 import com.vickllny.zz.app.domain.enums.FileType;
 import com.vickllny.zz.app.domain.enums.LicenseStatus;
 import com.vickllny.zz.app.domain.enums.OcrRecordStatus;
+import com.vickllny.zz.app.domain.enums.OcrTaskStatus;
 import com.vickllny.zz.app.domain.enums.ReminderTaskStatus;
 import com.vickllny.zz.app.domain.enums.ReminderType;
 import com.vickllny.zz.app.domain.enums.RiskLevel;
@@ -32,13 +33,15 @@ import com.vickllny.zz.app.dto.license.CreateLicenseResponse;
 import com.vickllny.zz.app.dto.license.CreateOcrTaskRequest;
 import com.vickllny.zz.app.dto.license.FileUploadTokenRequest;
 import com.vickllny.zz.app.dto.license.FileUploadTokenResponse;
+import com.vickllny.zz.app.dto.license.LicenseDetailResponse;
 import com.vickllny.zz.app.dto.license.LicensePageItem;
 import com.vickllny.zz.app.dto.license.LicensePageQuery;
 import com.vickllny.zz.app.dto.license.NotifyOcrUploadedRequest;
 import com.vickllny.zz.app.dto.license.OcrQuotaResponse;
 import com.vickllny.zz.app.dto.license.OcrTaskResponse;
-import com.vickllny.zz.app.exception.BizException;
-import com.vickllny.zz.app.exception.ErrorCode;
+import com.vickllny.zz.app.dto.license.UpdateLicenseRequest;
+import com.vickllny.zz.exception.BizException;
+import com.vickllny.zz.exception.ErrorCode;
 import com.vickllny.zz.app.properties.OssProperties;
 import com.vickllny.zz.app.security.UserContextHolder;
 import com.vickllny.zz.config.AliyunOssComponent;
@@ -62,12 +65,14 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class AppLicenseService {
@@ -75,20 +80,10 @@ public class AppLicenseService {
     private static final long MAX_FILE_SIZE = 10L * 1024 * 1024;
     private static final int MAX_PENDING_TASKS = 10;
     private static final int MAX_TEMP_FILE_RESOURCES = 50;
-    private static final String STATUS_CREATED = "CREATED";
-    private static final String STATUS_UPLOADED = "UPLOADED";
-    private static final String STATUS_QUEUED = "QUEUED";
-    private static final String STATUS_PROCESSING = "PROCESSING";
-    private static final String STATUS_SUCCESS = "SUCCESS";
-    private static final String STATUS_FAILED = "FAILED";
-    private static final String STATUS_FAILED_UPLOAD = "FAILED_UPLOAD";
-    private static final String STATUS_CANCELLED = "CANCELLED";
-    private static final String AI_RECOGNIZE = "AI_RECOGNIZE";
     private static final String FILE_STATUS_TEMP = "TEMP";
     private static final String FILE_STATUS_USED = "USED";
     private static final String FILE_STATUS_DELETED = "DELETED";
     private static final String FILE_BIZ_LICENSE = "LICENSE";
-    private static final String FILE_BIZ_TEMP = "TEMP";
     public static final String OCR_TASK_STREAM_KEY = "stream:license:ocr:task";
     private static final DateTimeFormatter TASK_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
     private static final DateTimeFormatter RESET_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
@@ -102,8 +97,17 @@ public class AppLicenseService {
             "image/webp",
             MediaType.APPLICATION_PDF_VALUE
     );
-    private static final Set<String> PENDING_TASK_STATUSES = Set.of(STATUS_CREATED, STATUS_UPLOADED, STATUS_QUEUED, STATUS_PROCESSING);
-    private static final Set<String> CANCELABLE_STATUSES = Set.of(STATUS_CREATED, STATUS_UPLOADED, STATUS_QUEUED);
+    private static final Set<OcrTaskStatus> PENDING_TASK_STATUSES = Set.of(
+            OcrTaskStatus.CREATED,
+            OcrTaskStatus.UPLOADED,
+            OcrTaskStatus.QUEUED,
+            OcrTaskStatus.PROCESSING
+    );
+    private static final Set<OcrTaskStatus> CANCELABLE_STATUSES = Set.of(
+            OcrTaskStatus.CREATED,
+            OcrTaskStatus.UPLOADED,
+            OcrTaskStatus.QUEUED
+    );
     private static final Map<String, Integer> PLAN_DAILY_LIMITS = Map.of(
             "FREE", 5,
             "PRO_MONTH", 20,
@@ -135,6 +139,53 @@ public class AppLicenseService {
 
     public List<KV<Integer, String>> advanceReminderDays() {
         return AdvanceReminderDays.days();
+    }
+
+    public LicenseDetailResponse getLicenseDetail(Long id) {
+        Long userId = currentUserId();
+        appUserService.getByIdRequired(userId);
+
+        License license = licenseService.findByIdAndUserIdAndDeleted(id, userId);
+        if (license == null) {
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "证照不存在");
+        }
+
+        List<LicenseFile> licenseFiles = licenseFileService.findByLicenseIdAndDeletedOrderByIdAsc(id, YesNoStatus.NO);
+        List<Long> fileResourceIds = licenseFiles.stream()
+                .map(LicenseFile::getFileResourceId)
+                .filter(java.util.Objects::nonNull)
+                .toList();
+        Map<Long, FileResource> fileResourceMap = fileResourceService.findByIdList(fileResourceIds).stream()
+                .collect(Collectors.toMap(FileResource::getId, Function.identity()));
+
+        LicenseFile coverFile = licenseFiles.stream()
+                .filter(file -> YesNoStatus.YES.equals(file.getIsCover()))
+                .findFirst()
+                .orElse(licenseFiles.isEmpty() ? null : licenseFiles.get(0));
+        String coverImageUrl = coverFile == null ? null : resolveCoverImageUrl(coverFile, fileResourceMap.get(coverFile.getFileResourceId()));
+        List<Integer> reminderDays = reminderRuleService.findByLicenseIdOrderByRemindDaysBeforeAsc(id).stream()
+                .map(ReminderRule::getRemindDaysBefore)
+                .filter(java.util.Objects::nonNull)
+                .toList();
+        if (reminderDays.isEmpty()) {
+            reminderDays = readReminderDays(license.getReminderConfig());
+        }
+
+        return LicenseDetailResponse.builder()
+                .id(license.getId())
+                .licenseTypeId(license.getLicenseTypeId())
+                .licenseTypeName(resolveLicenseTypeName(license.getLicenseTypeId()))
+                .licenseName(license.getLicenseName())
+                .licenseNo(license.getLicenseNo())
+                .holderName(license.getHolderName())
+                .issueDate(license.getIssueDate())
+                .expireDate(license.getExpireDate())
+                .status(license.getStatus() == null ? null : license.getStatus().getCode())
+                .expireInDays(calculateExpireInDays(license.getExpireDate()))
+                .remark(license.getRemark())
+                .reminderDays(reminderDays)
+                .coverImageUrl(coverImageUrl)
+                .build();
     }
 
     public FileUploadTokenResponse createUploadToken(FileUploadTokenRequest request) {
@@ -248,7 +299,7 @@ public class AppLicenseService {
         OcrResultCache cache = findCacheByHash(resource.getFileHash());
         OcrTask task = buildBaseTask(userId, resource);
         if (cache != null) {
-            task.setStatus(STATUS_SUCCESS);
+            task.setStatus(OcrTaskStatus.SUCCESS);
             task.setFromCache(YesNoStatus.YES);
             task.setParsedResult(writeJson(cache.getParsedResult()));
             task.setOcrProvider(cache.getOcrProvider());
@@ -263,7 +314,7 @@ public class AppLicenseService {
         }
 
         LocalDateTime now = LocalDateTime.now();
-        task.setStatus(STATUS_QUEUED);
+        task.setStatus(OcrTaskStatus.QUEUED);
         task.setFromCache(YesNoStatus.NO);
         task.setQueuedAt(now);
         task.setUpdatedAt(now);
@@ -271,7 +322,7 @@ public class AppLicenseService {
         enqueueTask(task);
         return OcrTaskResponse.builder()
                 .taskId(task.getTaskId())
-                .status(task.getStatus())
+                .status(task.getStatus().getCode())
                 .fromCache(false)
                 .needUpload(false)
                 .build();
@@ -292,12 +343,11 @@ public class AppLicenseService {
         if (!CANCELABLE_STATUSES.contains(task.getStatus())) {
             throw new BizException(ErrorCode.LICENSE_OCR_TASK_INVALID_STATUS);
         }
-        task.setStatus(STATUS_CANCELLED);
         task.setUpdatedAt(LocalDateTime.now());
-        ocrTaskService.updateById(task);
+        ocrTaskService.updateStatusWithCheck(task, OcrTaskStatus.CANCELLED);
         return OcrTaskResponse.builder()
                 .taskId(task.getTaskId())
-                .status(task.getStatus())
+                .status(task.getStatus().getCode())
                 .fromCache(YesNoStatus.YES.equals(task.getFromCache()))
                 .needUpload(false)
                 .build();
@@ -324,15 +374,8 @@ public class AppLicenseService {
         Long userId = currentUserId();
         AppUser user = appUserService.getByIdRequired(userId);
         Shop shop = getOwnedShop(request.getShopId(), user.getId());
-        validateLicenseRequest(request);
-
-        OcrTask ocrTask = null;
-        if (StringUtils.hasText(request.getOcrTaskId())) {
-            ocrTask = getTaskOwnedByCurrentUser(request.getOcrTaskId());
-            if (!STATUS_SUCCESS.equals(ocrTask.getStatus())) {
-                throw new BizException(ErrorCode.LICENSE_OCR_TASK_INVALID_STATUS, "OCR任务未完成");
-            }
-        }
+        validateLicenseRequest(request, true);
+        List<OcrTask> ocrTasks = getSuccessOcrTasksOwnedByCurrentUser(request.getOcrTaskIds());
 
         List<FileResource> fileResources = getFileResourcesOwnedByCurrentUser(request.getFileResourceIds());
         validateCoverFileResource(request.getCoverFileResourceId(), fileResources);
@@ -351,6 +394,7 @@ public class AppLicenseService {
         license.setIssueDate(request.getIssueDate());
         license.setExpireDate(request.getExpireDate());
         license.setRemark(trimToNull(request.getRemark()));
+        license.setReminderConfig(writeReminderDays(request.getReminderDays()));
         license.setConfirmed(YesNoStatus.YES);
         license.setStatus(resolveLicenseStatus(request.getExpireDate()));
         license.setRiskLevel(resolveRiskLevel(request.getExpireDate()));
@@ -361,31 +405,98 @@ public class AppLicenseService {
 
         bindLicenseFiles(license.getId(), fileResources, coverFileResourceId);
         markFileResourcesUsed(fileResources);
-
-        if (ocrTask != null) {
-            ocrTask.setLicenseId(license.getId());
-            ocrTask.setUpdatedAt(LocalDateTime.now());
-            ocrTaskService.updateById(ocrTask);
-
-            LicenseOcrRecord record = new LicenseOcrRecord();
-            record.setLicenseId(license.getId());
-            record.setFileResourceId(ocrTask.getFileResourceId());
-            record.setUserId(userId);
-            record.setOcrProvider(ocrTask.getOcrProvider());
-            record.setRawResult(ocrTask.getOcrRawResult());
-            record.setParsedResult(ocrTask.getParsedResult());
-            record.setConfidence(ocrTask.getConfidence());
-            record.setStatus(OcrRecordStatus.SUCCESS);
-            record.setCreatedAt(LocalDateTime.now());
-            licenseOcrRecordService.save(record);
-        }
-
+        bindOcrTasksToLicense(ocrTasks, license.getId(), userId);
         createReminderRulesAndTasks(license, request.getReminderDays());
         return CreateLicenseResponse.builder()
                 .licenseId(license.getId())
                 .status(license.getStatus().getCode())
                 .riskLevel(license.getRiskLevel().getCode())
                 .build();
+    }
+
+    @Transactional
+    public CreateLicenseResponse updateLicense(UpdateLicenseRequest request) {
+        Long userId = currentUserId();
+        AppUser user = appUserService.getByIdRequired(userId);
+        License license = licenseService.findByIdAndUserIdAndDeleted(request.getId(), userId);
+        if (license == null) {
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "证照不存在");
+        }
+        Shop shop = getOwnedShop(request.getShopId(), user.getId());
+        validateLicenseRequest(request, false);
+        List<OcrTask> ocrTasks = getSuccessOcrTasksOwnedByCurrentUser(request.getOcrTaskIds());
+        List<FileResource> fileResources = Collections.emptyList();
+        Long coverFileResourceId = null;
+        boolean replaceFiles = request.getFileResourceIds() != null && !request.getFileResourceIds().isEmpty();
+        if (replaceFiles) {
+            fileResources = getFileResourcesOwnedByCurrentUser(request.getFileResourceIds());
+            validateCoverFileResource(request.getCoverFileResourceId(), fileResources);
+            coverFileResourceId = request.getCoverFileResourceId() != null
+                    ? request.getCoverFileResourceId()
+                    : fileResources.get(0).getId();
+        }
+
+        license.setShopId(shop == null ? null : shop.getId());
+        license.setLicenseTypeId(request.getLicenseTypeId());
+        license.setLicenseName(request.getLicenseName().trim());
+        license.setLicenseNo(trimToNull(request.getLicenseNo()));
+        license.setHolderName(trimToNull(request.getHolderName()));
+        license.setIssuingAuthority(trimToNull(request.getIssuingAuthority()));
+        license.setIssueDate(request.getIssueDate());
+        license.setExpireDate(request.getExpireDate());
+        license.setRemark(trimToNull(request.getRemark()));
+        license.setReminderConfig(writeReminderDays(request.getReminderDays()));
+        license.setStatus(resolveLicenseStatus(request.getExpireDate()));
+        license.setRiskLevel(resolveRiskLevel(request.getExpireDate()));
+        license.setUpdatedAt(LocalDateTime.now());
+        licenseService.updateById(license);
+
+        if (replaceFiles) {
+            replaceLicenseFiles(license.getId(), fileResources, coverFileResourceId);
+            markFileResourcesUsed(fileResources);
+        }
+        rebindOcrTasksToLicense(license.getId(), ocrTasks, userId);
+        replaceReminderRulesAndTasks(license, request.getReminderDays());
+
+        return CreateLicenseResponse.builder()
+                .licenseId(license.getId())
+                .status(license.getStatus().getCode())
+                .riskLevel(license.getRiskLevel().getCode())
+                .build();
+    }
+
+    @Transactional
+    public void deleteLicense(Long id) {
+        Long userId = currentUserId();
+        appUserService.getByIdRequired(userId);
+        License license = licenseService.findByIdAndUserIdAndDeleted(id, userId);
+        if (license == null) {
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "证照不存在");
+        }
+        license.setDeleted(YesNoStatus.YES);
+        license.setUpdatedAt(LocalDateTime.now());
+        licenseService.updateById(license);
+        reminderRuleService.removeByLicenseId(id);
+        reminderTaskService.removeByLicenseId(id);
+    }
+
+    @Transactional
+    public void restoreLicense(Long id) {
+        Long userId = currentUserId();
+        appUserService.getByIdRequired(userId);
+        License license = licenseService.findByIdAndUserId(id, userId);
+        if (license == null) {
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "证照不存在");
+        }
+        if (license.getDeleted() != YesNoStatus.YES) {
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "证照未删除，无需恢复");
+        }
+        license.setDeleted(YesNoStatus.NO);
+        license.setStatus(resolveLicenseStatus(license.getExpireDate()));
+        license.setRiskLevel(resolveRiskLevel(license.getExpireDate()));
+        license.setUpdatedAt(LocalDateTime.now());
+        licenseService.updateById(license);
+        replaceReminderRulesAndTasks(license, readReminderDays(license.getReminderConfig()));
     }
 
     @Transactional
@@ -420,6 +531,12 @@ public class AppLicenseService {
                 .fileHash(resource.getFileHash())
                 .status(resource.getStatus())
                 .build();
+    }
+
+    private void replaceReminderRulesAndTasks(License license, List<Integer> reminderDays) {
+        reminderRuleService.removeByLicenseId(license.getId());
+        reminderTaskService.removeByLicenseId(license.getId());
+        createReminderRulesAndTasks(license, reminderDays);
     }
 
     private void createReminderRulesAndTasks(License license, List<Integer> reminderDays) {
@@ -464,11 +581,16 @@ public class AppLicenseService {
         }
     }
 
-    private void validateLicenseRequest(CreateLicenseRequest request) {
+    private void replaceLicenseFiles(Long licenseId, List<FileResource> fileResources, Long coverFileResourceId) {
+        licenseFileService.markDeletedByLicenseId(licenseId, YesNoStatus.YES);
+        bindLicenseFiles(licenseId, fileResources, coverFileResourceId);
+    }
+
+    private void validateLicenseRequest(CreateLicenseRequest request, boolean requireFiles) {
         if (!isValidLicenseTypeId(request.getLicenseTypeId())) {
             throw new BizException(ErrorCode.INTERNAL_ERROR, "证照类型不合法");
         }
-        if (request.getFileResourceIds() == null || request.getFileResourceIds().isEmpty()) {
+        if (requireFiles && (request.getFileResourceIds() == null || request.getFileResourceIds().isEmpty())) {
             throw new BizException(ErrorCode.INTERNAL_ERROR, "至少需要上传一张证照图片");
         }
     }
@@ -545,6 +667,36 @@ public class AppLicenseService {
         return orderedResources;
     }
 
+    private List<OcrTask> getSuccessOcrTasksOwnedByCurrentUser(List<String> ocrTaskIds) {
+        if (ocrTaskIds == null || ocrTaskIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<String> normalizedTaskIds = ocrTaskIds.stream()
+                .filter(StringUtils::hasText)
+                .map(String::trim)
+                .distinct()
+                .toList();
+        if (normalizedTaskIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Long userId = currentUserId();
+        List<OcrTask> ocrTasks = ocrTaskService.findByTaskIdListAndUserId(normalizedTaskIds, userId);
+        if (ocrTasks.size() != normalizedTaskIds.size()) {
+            throw new BizException(ErrorCode.LICENSE_OCR_TASK_NOT_FOUND, "存在无效的OCR任务");
+        }
+        Map<String, OcrTask> taskMap = ocrTasks.stream()
+                .collect(Collectors.toMap(OcrTask::getTaskId, Function.identity()));
+        List<OcrTask> orderedTasks = normalizedTaskIds.stream()
+                .map(taskMap::get)
+                .toList();
+        for (OcrTask task : orderedTasks) {
+            if (task == null || task.getStatus() != OcrTaskStatus.SUCCESS) {
+                throw new BizException(ErrorCode.LICENSE_OCR_TASK_INVALID_STATUS, "OCR任务未完成");
+            }
+        }
+        return orderedTasks;
+    }
+
     private void validateCoverFileResource(Long coverFileResourceId, List<FileResource> fileResources) {
         if (coverFileResourceId == null) {
             return;
@@ -584,6 +736,52 @@ public class AppLicenseService {
         }
     }
 
+    private void bindOcrTasksToLicense(List<OcrTask> ocrTasks, Long licenseId, Long userId) {
+        if (ocrTasks == null || ocrTasks.isEmpty()) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        for (OcrTask ocrTask : ocrTasks) {
+            ocrTask.setLicenseId(licenseId);
+            ocrTask.setUpdatedAt(now);
+            ocrTaskService.updateById(ocrTask);
+
+            LicenseOcrRecord record = new LicenseOcrRecord();
+            record.setLicenseId(licenseId);
+            record.setFileResourceId(ocrTask.getFileResourceId());
+            record.setUserId(userId);
+            record.setOcrProvider(ocrTask.getOcrProvider());
+            record.setRawResult(ocrTask.getOcrRawResult());
+            record.setParsedResult(ocrTask.getParsedResult());
+            record.setConfidence(ocrTask.getConfidence());
+            record.setStatus(OcrRecordStatus.SUCCESS);
+            record.setCreatedAt(now);
+            licenseOcrRecordService.save(record);
+        }
+    }
+
+    private void rebindOcrTasksToLicense(Long licenseId, List<OcrTask> targetTasks, Long userId) {
+        List<OcrTask> existingTasks = ocrTaskService.findByLicenseId(licenseId);
+        Map<String, OcrTask> existingTaskMap = existingTasks.stream()
+                .collect(Collectors.toMap(OcrTask::getTaskId, Function.identity(), (left, right) -> left));
+        Set<String> targetTaskIds = targetTasks.stream()
+                .map(OcrTask::getTaskId)
+                .collect(Collectors.toSet());
+        LocalDateTime now = LocalDateTime.now();
+        for (OcrTask existingTask : existingTasks) {
+            if (targetTaskIds.contains(existingTask.getTaskId())) {
+                continue;
+            }
+            existingTask.setLicenseId(null);
+            existingTask.setUpdatedAt(now);
+            ocrTaskService.updateById(existingTask);
+        }
+        List<OcrTask> newBindingTasks = targetTasks.stream()
+                .filter(task -> !existingTaskMap.containsKey(task.getTaskId()))
+                .toList();
+        bindOcrTasksToLicense(newBindingTasks, licenseId, userId);
+    }
+
     private Shop getOwnedShop(Long shopId, Long userId) {
         if (shopId == null) {
             return null;
@@ -596,38 +794,38 @@ public class AppLicenseService {
     }
 
     private OcrTaskResponse buildTaskStatusResponse(OcrTask task) {
-        if (STATUS_SUCCESS.equals(task.getStatus())) {
+        if (task.getStatus() == OcrTaskStatus.SUCCESS) {
             return buildSuccessTaskResponse(task, YesNoStatus.YES.equals(task.getFromCache()), false);
         }
-        if (STATUS_FAILED.equals(task.getStatus())) {
+        if (task.getStatus() == OcrTaskStatus.FAILED) {
             return OcrTaskResponse.builder()
                     .taskId(task.getTaskId())
-                    .status(task.getStatus())
+                    .status(task.getStatus().getCode())
                     .fromCache(false)
                     .needUpload(false)
                     .failReason(task.getFailReason())
                     .build();
         }
-        if (Set.of(STATUS_QUEUED, STATUS_PROCESSING, STATUS_UPLOADED).contains(task.getStatus())) {
+        if (Set.of(OcrTaskStatus.QUEUED, OcrTaskStatus.PROCESSING, OcrTaskStatus.UPLOADED).contains(task.getStatus())) {
             return OcrTaskResponse.builder()
                     .taskId(task.getTaskId())
-                    .status(task.getStatus())
+                    .status(task.getStatus().getCode())
                     .fromCache(false)
                     .needUpload(false)
                     .message("正在识别证照信息，请稍候")
                     .build();
         }
-        if (STATUS_CREATED.equals(task.getStatus())) {
+        if (task.getStatus() == OcrTaskStatus.CREATED) {
             return OcrTaskResponse.builder()
                     .taskId(task.getTaskId())
-                    .status(task.getStatus())
+                    .status(task.getStatus().getCode())
                     .fromCache(false)
                     .needUpload(false)
                     .build();
         }
         return OcrTaskResponse.builder()
                 .taskId(task.getTaskId())
-                .status(task.getStatus())
+                .status(task.getStatus() == null ? null : task.getStatus().getCode())
                 .fromCache(YesNoStatus.YES.equals(task.getFromCache()))
                 .needUpload(false)
                 .build();
@@ -636,7 +834,7 @@ public class AppLicenseService {
     private OcrTaskResponse buildSuccessTaskResponse(OcrTask task, boolean fromCache, boolean needUpload) {
         return OcrTaskResponse.builder()
                 .taskId(task.getTaskId())
-                .status(task.getStatus())
+                .status(task.getStatus() == null ? null : task.getStatus().getCode())
                 .fromCache(fromCache)
                 .needUpload(needUpload)
                 .result(readJson(task.getParsedResult()))
@@ -712,6 +910,13 @@ public class AppLicenseService {
                 .map(License::getId)
                 .toList();
         List<LicenseFile> files = licenseFileService.findByLicenseIdListAndIsCoverAndDeleted(licenseIds, YesNoStatus.YES, YesNoStatus.NO);
+        List<Long> fileResourceIds = files.stream()
+                .map(LicenseFile::getFileResourceId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+        Map<Long, FileResource> fileResourceMap = fileResourceService.findByIdList(fileResourceIds).stream()
+                .collect(Collectors.toMap(FileResource::getId, Function.identity()));
         Map<Long, LicenseFile> fileMap = new LinkedHashMap<>();
         for (LicenseFile file : files) {
             if (file.getLicenseId() != null) {
@@ -720,22 +925,31 @@ public class AppLicenseService {
         }
         Map<Long, String> result = new HashMap<>(fileMap.size());
         for (Map.Entry<Long, LicenseFile> entry : fileMap.entrySet()) {
-            result.put(entry.getKey(), resolveCoverImageUrl(entry.getValue()));
+            final FileResource fileResource = fileResourceMap.get(entry.getValue().getFileResourceId());
+            final String coverImageUrl = resolveCoverImageUrl(entry.getValue(), fileResource);
+            result.put(entry.getKey(), coverImageUrl);
         }
         return result;
     }
 
-    private String resolveCoverImageUrl(LicenseFile file) {
+    private String resolveCoverImageUrl(LicenseFile file, FileResource fileResource) {
         if (file == null) {
             return null;
         }
         if (StringUtils.hasText(file.getFileKey())) {
-            return aliyunOssComponent.createPresignedGetUrl(file.getFileKey(), Duration.ofMinutes(3));
+            return aliyunOssComponent.createPresignedGetUrl(resolveBucket(fileResource), file.getFileKey(), Duration.ofMinutes(3));
         }
         if (StringUtils.hasText(file.getStoragePath())) {
-            return aliyunOssComponent.createPresignedGetUrl(file.getStoragePath(), Duration.ofMinutes(3));
+            return aliyunOssComponent.createPresignedGetUrl(resolveBucket(fileResource), file.getStoragePath(), Duration.ofMinutes(3));
         }
         return trimToNull(file.getFileUrl());
+    }
+
+    private String resolveBucket(FileResource fileResource) {
+        if (fileResource != null && StringUtils.hasText(fileResource.getBucket())) {
+            return fileResource.getBucket();
+        }
+        return ossProperties.getBucket();
     }
 
     private String resolveLicenseTypeName(Long licenseTypeId) {
@@ -863,6 +1077,33 @@ public class AppLicenseService {
             return objectMapper.writeValueAsString(value);
         } catch (Exception exception) {
             throw new BizException(ErrorCode.INTERNAL_ERROR, "JSON序列化失败");
+        }
+    }
+
+    private String writeReminderDays(List<Integer> reminderDays) {
+        if (reminderDays == null || reminderDays.isEmpty()) {
+            return null;
+        }
+        List<Integer> normalizedReminderDays = reminderDays.stream()
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .sorted()
+                .toList();
+        if (normalizedReminderDays.isEmpty()) {
+            return null;
+        }
+        return writeJson(normalizedReminderDays);
+    }
+
+    private List<Integer> readReminderDays(String reminderConfig) {
+        if (!StringUtils.hasText(reminderConfig)) {
+            return Collections.emptyList();
+        }
+        try {
+            return objectMapper.readerForListOf(Integer.class).readValue(reminderConfig);
+        } catch (Exception exception) {
+            log.warn("read reminder config failed, config={}", reminderConfig, exception);
+            return Collections.emptyList();
         }
     }
 

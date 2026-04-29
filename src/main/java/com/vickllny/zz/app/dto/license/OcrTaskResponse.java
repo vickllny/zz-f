@@ -13,8 +13,8 @@ public class OcrTaskResponse {
     @Schema(description = "OCR 任务 ID", example = "ocr_20260426_abc123")
     private String taskId;
 
-    @Schema(description = "任务状态", example = "SUCCESS")
-    private String status;
+    @Schema(description = "任务状态编码，按二进制位从低到高递增", example = "16")
+    private Integer status;
 
     @Schema(description = "是否命中缓存", example = "true")
     private Boolean fromCache;

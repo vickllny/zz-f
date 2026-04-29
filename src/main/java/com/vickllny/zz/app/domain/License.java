@@ -46,6 +46,8 @@ public class License extends AbstractEntity {
 
     private String remark;
 
+    private String reminderConfig;
+
     @TableField(typeHandler = YesNoStatusTypeHandler.class)
     private YesNoStatus confirmed;
 

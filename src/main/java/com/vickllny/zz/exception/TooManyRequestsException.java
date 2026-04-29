@@ -1,4 +1,4 @@
-package com.vickllny.zz.app.exception;
+package com.vickllny.zz.exception;
 
 /**
  * 频率限制异常。

@@ -17,5 +17,7 @@ public interface IFileResourceService extends IService<FileResource> {
 
     List<FileResource> findByIdListAndUserId(List<Long> idList, Long userId);
 
+    List<FileResource> findByIdList(List<Long> idList);
+
     List<FileResource> findExpiredTempResourcesBefore(LocalDateTime deadline, int limit);
 }

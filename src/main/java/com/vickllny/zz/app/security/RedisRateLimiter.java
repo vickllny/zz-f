@@ -1,6 +1,6 @@
 package com.vickllny.zz.app.security;
 
-import com.vickllny.zz.app.exception.TooManyRequestsException;
+import com.vickllny.zz.exception.TooManyRequestsException;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.StringRedisTemplate;

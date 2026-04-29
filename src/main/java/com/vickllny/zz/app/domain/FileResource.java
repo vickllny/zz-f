@@ -32,4 +32,6 @@ public class FileResource extends AbstractEntity {
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
+
+    private Long fileResourceId;
 }

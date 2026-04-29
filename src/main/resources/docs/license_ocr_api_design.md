@@ -17,6 +17,7 @@
 核心约束：
 
 - `license` 表不直接存图片 URL、`fileKey`、`fileHash`
+- `license.reminder_config` 持久化保存提醒天数配置，用于删除后恢复时重建提醒规则
 - `file_resource` 是上传文件的统一入口
 - `license_file` 是证照与图片的正式绑定关系
 - OSS Bucket 为私有读，列表和详情统一返回临时签名 URL
@@ -78,7 +79,7 @@ OCR 任务表保留原有链路，新增与文件资源、证照的关联。
 | file_name | 文件名快照 |
 | file_size | 文件大小快照 |
 | mime_type | 文件类型快照 |
-| status | `QUEUED / PROCESSING / SUCCESS / FAILED / CANCELLED` 等 |
+| status | OCR 任务状态码，使用二进制位递增编码 |
 | from_cache | 是否命中缓存 |
 | parsed_result | 结构化识别结果 |
 
@@ -86,6 +87,16 @@ OCR 任务表保留原有链路，新增与文件资源、证照的关联。
 
 - `ocr_task` 继续保留文件快照字段，方便 Worker 直接复用现有逻辑
 - 上传文件不再依赖 `ocr_task` 创建
+- `status` 当前编码：
+  - `1 = CREATED`
+  - `2 = UPLOADED`
+  - `4 = QUEUED`
+  - `8 = PROCESSING`
+  - `16 = SUCCESS`
+  - `32 = FAILED`
+  - `64 = FAILED_UPLOAD`
+  - `128 = CANCELLED`
+- 状态只能从低位编码单向流转到更高位编码，不能回退
 
 ---
 
@@ -299,13 +310,13 @@ POST /app/api/v1/license/ocr/tasks
 5. 根据 `file_hash` 查询 `ocr_result_cache`。
 6. 如果命中缓存：
    - 创建 `ocr_task`
-   - `status = SUCCESS`
+   - `status = 16 (SUCCESS)`
    - `from_cache = 1`
    - 直接返回结构化结果
 7. 如果未命中缓存：
    - 创建 `ocr_task`
    - 绑定 `file_resource_id`
-   - `status = QUEUED`
+   - `status = 4 (QUEUED)`
    - 写入 Redis Stream
    - 返回任务状态
 
@@ -317,7 +328,7 @@ POST /app/api/v1/license/ocr/tasks
   "message": "success",
   "data": {
     "taskId": "ocr_20260428_abc123",
-    "status": "SUCCESS",
+    "status": 16,
     "fromCache": true,
     "needUpload": false,
     "result": {
@@ -341,7 +352,7 @@ POST /app/api/v1/license/ocr/tasks
   "message": "success",
   "data": {
     "taskId": "ocr_20260428_abc123",
-    "status": "QUEUED",
+    "status": 4,
     "fromCache": false,
     "needUpload": false
   }
@@ -371,11 +382,11 @@ App 轮询 OCR 任务状态。
 1. 根据 `taskId` 和当前 `userId` 查询任务。
 2. 只能查询自己的任务。
 3. 根据任务状态返回对应数据：
-   - `QUEUED`
-   - `PROCESSING`
-   - `SUCCESS`
-   - `FAILED`
-   - `CANCELLED`
+   - `4 = QUEUED`
+   - `8 = PROCESSING`
+   - `16 = SUCCESS`
+   - `32 = FAILED`
+   - `128 = CANCELLED`
 
 ### 返回示例：处理中
 
@@ -385,7 +396,7 @@ App 轮询 OCR 任务状态。
   "message": "success",
   "data": {
     "taskId": "ocr_20260428_abc123",
-    "status": "PROCESSING",
+    "status": 8,
     "fromCache": false,
     "needUpload": false,
     "message": "正在识别证照信息，请稍候"
@@ -401,7 +412,7 @@ App 轮询 OCR 任务状态。
   "message": "success",
   "data": {
     "taskId": "ocr_20260428_abc123",
-    "status": "SUCCESS",
+    "status": 16,
     "fromCache": false,
     "needUpload": false,
     "result": {
@@ -475,15 +486,15 @@ POST /app/api/v1/license
 
 支持两种模式：
 
-- 带 `ocrTaskId`：AI 识别后确认保存
-- 不带 `ocrTaskId`：纯手动填写直接保存
+- 带 `ocrTaskIds`：AI 识别后确认保存，支持绑定多个 OCR 任务
+- 不带 `ocrTaskIds`：纯手动填写直接保存
 
 ### 请求参数
 
 ```json
 {
   "shopId": 1001,
-  "ocrTaskId": "ocr_20260428_abc123",
+  "ocrTaskIds": ["ocr_20260428_abc123", "ocr_20260428_def456"],
   "licenseTypeId": 1,
   "licenseName": "营业执照",
   "licenseNo": "914403003120672200",
@@ -503,7 +514,7 @@ POST /app/api/v1/license
 | 字段 | 类型 | 是否必填 | 说明 |
 |---|---|---|---|
 | shopId | Long | 否 | 店铺 ID |
-| ocrTaskId | String | 否 | OCR 任务 ID |
+| ocrTaskIds | Array<String> | 否 | OCR 任务 ID 列表，支持多个 |
 | licenseTypeId | Long | 是 | 证照类型 ID |
 | licenseName | String | 是 | 证照名称 |
 | licenseNo | String | 否 | 证照编号 |
@@ -521,9 +532,9 @@ POST /app/api/v1/license
 1. 校验当前登录用户。
 2. 校验 `shopId` 属于当前用户。
 3. 校验证照字段。
-4. 如果传入 `ocrTaskId`：
-   - 校验 OCR 任务属于当前用户
-   - 任务状态必须为 `SUCCESS`
+4. 如果传入 `ocrTaskIds`：
+   - 校验所有 OCR 任务属于当前用户
+   - 所有任务状态必须为 `16 (SUCCESS)`
 5. 校验 `fileResourceIds`：
    - 全部存在
    - 全部属于当前用户
@@ -537,7 +548,7 @@ POST /app/api/v1/license
    - `file_hash = fileResource.file_hash`
    - `is_cover` 根据 `coverFileResourceId` 判断
 9. 将对应 `file_resource.status` 更新为 `USED`。
-10. 如果传入 `ocrTaskId`，将 `ocr_task.license_id` 绑定到当前证照。
+10. 如果传入 `ocrTaskIds`，将对应 `ocr_task.license_id` 批量绑定到当前证照。
 11. 生成提醒规则和提醒任务。
 
 ### 返回示例
@@ -556,7 +567,157 @@ POST /app/api/v1/license
 
 ---
 
-## 11. 分页查询证照
+## 11. 查询证照详情
+
+### 接口地址
+
+```http
+GET /app/api/v1/license/{id}
+```
+
+### 是否需要登录
+
+需要。
+
+### 接口说明
+
+根据证照 ID 查询证照基础信息，并返回封面图临时访问地址。
+
+### 路径参数
+
+| 字段 | 类型 | 是否必填 | 说明 |
+|---|---|---|---|
+| id | Long | 是 | 证照 ID |
+
+### 返回字段说明
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| id | Long | 证照 ID |
+| licenseTypeId | Long | 证照类型 ID |
+| licenseTypeName | String | 证照类型名称 |
+| licenseName | String | 证照名称 |
+| licenseNo | String | 证照编号 |
+| holderName | String | 持有人/公司名称 |
+| issueDate | String | 签发日期 |
+| expireDate | String | 到期日期 |
+| status | String | 证照状态：`normal / expiring / expired` |
+| expireInDays | Long | 距离到期天数，正数或 0 表示剩余天数，负数表示已逾期天数 |
+| reminderDays | Array<Integer> | 提前提醒天数列表 |
+| remark | String | 备注 |
+| coverImageUrl | String | 封面图 3 分钟有效临时访问地址 |
+
+### 返回示例
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "id": 2001,
+    "licenseTypeId": 1,
+    "licenseTypeName": "营业执照",
+    "licenseName": "营业执照",
+    "licenseNo": "914403003120672200",
+    "holderName": "深圳市南方源芯电气有限公司",
+    "issueDate": "2017-09-16",
+    "expireDate": "2027-09-16",
+    "status": "normal",
+    "expireInDays": 506,
+    "reminderDays": [90, 30, 7],
+    "remark": "主证照",
+    "coverImageUrl": "https://xxx.oss-cn-shanghai.aliyuncs.com/license/upload/user_1/20260428/abc123.jpg?..."
+  }
+}
+```
+
+---
+
+## 12. 更新证照
+
+### 接口地址
+
+```http
+PUT /app/api/v1/license
+```
+
+### 是否需要登录
+
+需要。
+
+### 接口说明
+
+更新现有证照。入参与创建证照基本一致，但要求额外传入 `id`，并支持重新绑定多个 OCR 任务、替换封面和附件、重建提醒规则。
+
+说明：
+
+- `fileResourceIds` 在更新接口中可以为空或不传
+- 当 `fileResourceIds` 为空时，表示本次不重新上传证照图片，后端保留原有附件和封面不变
+
+### 请求参数
+
+```json
+{
+  "id": 2001,
+  "shopId": 1001,
+  "ocrTaskIds": ["ocr_20260428_abc123", "ocr_20260428_def456"],
+  "licenseTypeId": 1,
+  "licenseName": "营业执照",
+  "licenseNo": "914403003120672200",
+  "holderName": "深圳市南方源芯电气有限公司",
+  "issuingAuthority": "深圳市市场监督管理局",
+  "issueDate": "2017-09-16",
+  "expireDate": "2027-09-16",
+  "remark": "主证照",
+  "fileResourceIds": [3001, 3002],
+  "coverFileResourceId": 3002,
+  "reminderDays": [60, 30, 7]
+}
+```
+
+### 参数说明
+
+除 `id` 外其余字段与“创建证照”一致，但 `fileResourceIds` 在更新接口中不是必填。
+
+| 字段 | 类型 | 是否必填 | 说明 |
+|---|---|---|---|
+| id | Long | 是 | 证照 ID |
+| fileResourceIds | Array<Long> | 否 | 新上传的文件资源 ID 列表；为空表示保留原附件不变 |
+| coverFileResourceId | Long | 否 | 当本次传入 `fileResourceIds` 时可指定新封面；不传默认取新列表第一张 |
+
+### 后端处理逻辑
+
+1. 校验当前登录用户。
+2. 校验 `id` 对应证照存在且属于当前用户。
+3. 校验 `shopId` 属于当前用户。
+4. 校验 `ocrTaskIds` 的合法性。
+5. 如果本次传入了 `fileResourceIds`：
+   - 校验 `fileResourceIds`、`coverFileResourceId` 的合法性
+   - 替换原有证照附件和封面
+6. 如果本次未传 `fileResourceIds` 或传空：
+   - 保留原有证照附件和封面不变
+7. 更新 `license` 主表字段、状态和风险等级。
+8. 如果替换了附件，将新附件对应的 `file_resource.status` 更新为 `USED`。
+9. 将不再关联的 OCR 任务解绑，将新 OCR 任务绑定到当前证照。
+10. 删除旧提醒规则和提醒任务后按当前配置重建。
+
+### 返回示例
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "licenseId": 2001,
+    "status": "normal",
+    "riskLevel": "low"
+  }
+}
+```
+
+---
+
+## 13. 分页查询证照
 
 ### 接口地址
 
@@ -606,7 +767,99 @@ GET /app/api/v1/license/page
 
 ---
 
-## 12. OCR Worker 异步处理逻辑
+## 14. 删除证照
+
+### 接口地址
+
+```http
+DELETE /app/api/v1/license/{id}
+```
+
+### 是否需要登录
+
+需要。
+
+### 接口说明
+
+根据证照 ID 删除证照。
+
+这里的删除是：
+
+- `license` 主表做逻辑删除
+- `reminder_rule` 物理删除
+- `reminder_task` 物理删除，避免已删除证照继续触发提醒
+
+### 路径参数
+
+| 字段 | 类型 | 是否必填 | 说明 |
+|---|---|---|---|
+| id | Long | 是 | 证照 ID |
+
+### 后端处理逻辑
+
+1. 校验当前登录用户。
+2. 校验 `id` 对应证照存在且属于当前用户。
+3. 将 `license.deleted` 更新为 `YES`。
+4. 物理删除该证照对应的 `reminder_rule`。
+5. 物理删除该证照对应的 `reminder_task`。
+
+### 返回示例
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": null
+}
+```
+
+---
+
+## 15. 恢复证照
+
+### 接口地址
+
+```http
+POST /app/api/v1/license/{id}/restore
+```
+
+### 是否需要登录
+
+需要。
+
+### 接口说明
+
+恢复一条已删除证照，并根据 `license.reminder_config` 中保存的提醒天数重新生成提醒规则和提醒任务。
+
+### 路径参数
+
+| 字段 | 类型 | 是否必填 | 说明 |
+|---|---|---|---|
+| id | Long | 是 | 证照 ID |
+
+### 后端处理逻辑
+
+1. 校验当前登录用户。
+2. 校验 `id` 对应证照存在且属于当前用户。
+3. 校验证照当前必须为已删除状态。
+4. 将 `license.deleted` 恢复为 `NO`。
+5. 重新计算并更新证照 `status`、`riskLevel`。
+6. 从 `license.reminder_config` 读取原提醒天数配置。
+7. 重新创建 `reminder_rule` 和未来待触发的 `reminder_task`。
+
+### 返回示例
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": null
+}
+```
+
+---
+
+## 16. OCR Worker 异步处理逻辑
 
 该部分不是 App 直接调用的 HTTP 接口，但属于后端核心逻辑。
 
@@ -625,24 +878,24 @@ GET /app/api/v1/license/page
 
 1. 消费 Redis Stream 消息。
 2. 查询 `ocr_task`。
-3. 如果任务状态不是 `QUEUED`，跳过处理。
+3. 如果任务状态不是 `4 (QUEUED)`，跳过处理。
 4. 根据 `fileHash` 再查 `ocr_result_cache`。
 5. 如果命中缓存：
    - 直接标记任务成功
    - 写入缓存解析结果
 6. 如果未命中：
-   - 更新任务为 `PROCESSING`
+   - 更新任务为 `8 (PROCESSING)`
    - 为 `fileKey` 生成 OSS 临时访问 URL
    - 调用 OCR 服务识别文本
    - 将 OCR 文本交给大模型解析字段
    - 更新 `ocr_task`
    - 回写 `ocr_result_cache`
    - 记录 AI 调用用量
-7. 失败则按最大重试次数重试，超过次数标记为 `FAILED`
+7. 失败则按最大重试次数重试，超过次数标记为 `32 (FAILED)`
 
 ---
 
-## 13. 临时文件清理
+## 17. 临时文件清理
 
 ### 清理条件
 
@@ -665,7 +918,7 @@ GET /app/api/v1/license/page
 
 ---
 
-## 14. 推荐错误码
+## 18. 推荐错误码
 
 | 错误码 | 说明 |
 |---|---|
@@ -681,7 +934,7 @@ GET /app/api/v1/license/page
 
 ---
 
-## 15. 后端接口清单汇总
+## 19. 后端接口清单汇总
 
 | 方法 | 地址 | 说明 |
 |---|---|---|
@@ -690,7 +943,11 @@ GET /app/api/v1/license/page
 | POST | `/app/api/v1/license/ocr/tasks` | 基于 `fileResourceId` 创建 OCR 任务 |
 | GET | `/app/api/v1/license/ocr/tasks/{taskId}` | 查询 OCR 任务状态 |
 | POST | `/app/api/v1/license/ocr/tasks/{taskId}/uploaded` | 旧客户端兼容接口 |
+| GET | `/app/api/v1/license/{id}` | 查询证照详情 |
 | POST | `/app/api/v1/license` | 创建证照并绑定图片 |
+| PUT | `/app/api/v1/license` | 更新证照并重绑 OCR/图片 |
+| DELETE | `/app/api/v1/license/{id}` | 逻辑删除证照并删除提醒规则/任务 |
+| POST | `/app/api/v1/license/{id}/restore` | 恢复已删除证照并重建提醒规则 |
 | GET | `/app/api/v1/license/page` | 分页查询证照列表 |
 | GET | `/app/api/v1/license/ocr/quota` | 查询今日 OCR 额度 |
 | GET | `/app/api/v1/license/types` | 查询证照类型列表 |
